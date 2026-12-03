@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ouïe
+Comment=Réglages du casque HyperX Cloud III : égaliseur, son 3D, micro
+Exec=ouie
+Icon=ouie
+Categories=AudioVideo;Audio;Settings;
+StartupWMClass=ouie
+Terminal=false

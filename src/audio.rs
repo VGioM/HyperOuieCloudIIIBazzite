@@ -121,11 +121,15 @@ pub fn preamp(eq: &[f32; 10]) -> f32 {
     10f32.powf(-top / 20.0)
 }
 
-/// Canaux 7.1 et leur angle autour de la tête (degrés, 0 = devant, sens anti-horaire).
-const SURROUND: [(&str, f32, f32); 8] = [
-    ("FL", 30.0, 1.0), ("FR", 330.0, 1.0), ("FC", 0.0, 0.8), ("LFE", 0.0, 0.6),
-    ("RL", 150.0, 1.0), ("RR", 210.0, 1.0), ("SL", 90.0, 1.0), ("SR", 270.0, 1.0),
-];
+/// Voies placées en 3D (côtés et arrière) : nom et angle autour de la tête
+/// (degrés, 0 = devant, sens anti-horaire). Les voies avant, centre et caisson
+/// restent sans filtre 3D : un son stéréo (vidéo, musique) n'est pas coloré.
+const SURROUND_3D: [(&str, f32); 4] = [("RL", 150.0), ("RR", 210.0), ("SL", 90.0), ("SR", 270.0)];
+/// Voies sans filtre 3D : (nom, gain vers l'oreille gauche, vers la droite).
+const SURROUND_DRY: [(&str, f32, f32); 4] = [("FL", 1.0, 0.0), ("FR", 0.0, 1.0), ("FC", 0.707, 0.707), ("LFE", 0.5, 0.5)];
+/// Correction de tonalité du filtre 3D (oreille de mannequin MIT KEMAR,
+/// mesurée : basses −9 dB, +10 dB vers 2–4 kHz).
+const HRTF_FIX: [(&str, u32, f32, f32); 3] = [("bq_lowshelf", 150, 0.7, 7.0), ("bq_peaking", 2800, 0.8, -8.0), ("bq_peaking", 8000, 1.4, -2.0)];
 
 pub fn build_conf(s: &Settings, sink: &str, source: Option<&str>, sofa: &str) -> String {
     let mut nodes = Vec::new();
@@ -134,19 +138,37 @@ pub fn build_conf(s: &Settings, sink: &str, source: Option<&str>, sofa: &str) ->
     let pre = preamp(&s.eq);
     let mut heads = ["".to_string(), "".to_string()];
     if s.spatial {
-        for (c, az, _) in SURROUND {
+        for (c, az) in SURROUND_3D {
             nodes.push(format!(
                 r#"{{ type = sofa label = spatializer name = sp_{c} config = {{ filename = "{sofa}" }} control = {{ "Azimuth" = {az:.1} "Elevation" = 0.0 "Radius" = 2.0 }} }}"#));
         }
+        for (c, _, _) in SURROUND_DRY {
+            nodes.push(format!(r#"{{ type = builtin label = copy name = cp_{c} }}"#));
+        }
         for (k, side) in ["L", "R"].iter().enumerate() {
-            let gains: Vec<String> = SURROUND.iter().enumerate().map(|(i, (_, _, g))| format!(r#""Gain {}" = {g:.2}"#, i + 1)).collect();
-            nodes.push(format!(r#"{{ type = builtin label = mixer name = mix{side} control = {{ {} }} }}"#, gains.join(" ")));
-            for (i, (c, _, _)) in SURROUND.iter().enumerate() {
-                links.push(format!(r#"{{ output = "sp_{c}:Out {side}" input = "mix{side}:In {}" }}"#, i + 1));
+            // Voies 3D mélangées puis corrigées.
+            nodes.push(format!(r#"{{ type = builtin label = mixer name = hmix{side} }}"#));
+            for (i, (c, _)) in SURROUND_3D.iter().enumerate() {
+                links.push(format!(r#"{{ output = "sp_{c}:Out {side}" input = "hmix{side}:In {}" }}"#, i + 1));
             }
+            let mut prev = format!("hmix{side}:Out");
+            for (i, (label, f, q, g)) in HRTF_FIX.iter().enumerate() {
+                nodes.push(format!(r#"{{ type = builtin label = {label} name = hfix{side}{i} control = {{ "Freq" = {f}.0 "Q" = {q:.2} "Gain" = {g:.1} }} }}"#));
+                links.push(format!(r#"{{ output = "{prev}" input = "hfix{side}{i}:In" }}"#));
+                prev = format!("hfix{side}{i}:Out");
+            }
+            // Oreille : voies sèches + voies 3D corrigées.
+            let gains: Vec<String> = SURROUND_DRY.iter().enumerate()
+                .map(|(i, (_, l, r))| format!(r#""Gain {}" = {:.3}"#, i + 1, if k == 0 { l } else { r })).collect();
+            nodes.push(format!(r#"{{ type = builtin label = mixer name = mix{side} control = {{ {} "Gain 5" = 1.0 }} }}"#, gains.join(" ")));
+            for (i, (c, l, r)) in SURROUND_DRY.iter().enumerate() {
+                if (if k == 0 { *l } else { *r }) > 0.0 { links.push(format!(r#"{{ output = "cp_{c}:Out" input = "mix{side}:In {}" }}"#, i + 1)); }
+            }
+            links.push(format!(r#"{{ output = "{prev}" input = "mix{side}:In 5" }}"#));
             heads[k] = format!("mix{side}:Out");
         }
-        inputs = SURROUND.iter().map(|(c, _, _)| format!(r#""sp_{c}:In""#)).collect();
+        let input = |c: &str| if SURROUND_3D.iter().any(|x| x.0 == c) { format!(r#""sp_{c}:In""#) } else { format!(r#""cp_{c}:In""#) };
+        inputs = ["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"].iter().map(|c| input(c)).collect();
     } else {
         inputs = vec![r#""eqL0:In""#.into(), r#""eqR0:In""#.into()];
     }
@@ -288,6 +310,14 @@ pub fn write_conf(s: &Settings, d: &Devices) -> Result<(), String> {
     std::fs::write(conf_path(), build_conf(s, &sink, d.source.as_deref(), &sofa.display().to_string())).map_err(|e| e.to_string())
 }
 
+/// Vrai si le fichier PipeWire en place ne correspond plus aux réglages
+/// (par exemple après une mise à jour de l'app qui change la chaîne d'effets).
+pub fn conf_outdated(s: &Settings, d: &Devices) -> bool {
+    let Some(sink) = &d.sink else { return false };
+    let want = build_conf(s, sink, d.source.as_deref(), &sofa_path().display().to_string());
+    std::fs::read_to_string(conf_path()).map(|c| c != want).unwrap_or(true)
+}
+
 /// Écrit le service systemd et l'active (sans le relancer).
 pub fn write_unit(s: &Settings, d: &Devices) -> Result<(), String> {
     let _ = std::fs::create_dir_all(unit_path().parent().unwrap());
@@ -302,6 +332,7 @@ pub fn write_unit(s: &Settings, d: &Devices) -> Result<(), String> {
 /// Écrit la configuration et (re)lance ou arrête la chaîne d'effets.
 pub fn apply(s: &Settings) -> Result<String, String> {
     let d = scan();
+    set_upmix_dropins(s.enabled && s.spatial);
     if !s.enabled {
         let _ = systemctl(&["disable", "--now", SERVICE]);
         let d = wait_for(|d| !d.ouie_sink);
@@ -318,6 +349,42 @@ pub fn apply(s: &Settings) -> Result<String, String> {
     if s.mic_filter() && d.ouie_source { let _ = run("pactl", &["set-default-source", SOURCE]); }
     else if let Some(m) = &d.source { let _ = run("pactl", &["set-default-source", m]); }
     Ok("Effets actifs : le son passe par Hyper Ouie.".into())
+}
+
+/// Fichiers PipeWire qui empêchent de « gonfler » le stéréo en 7.1 (voies
+/// centre/caisson/arrière inventées) : sinon YouTube ou la musique passent par
+/// six haut-parleurs virtuels et le son devient creux. Pris en compte par les
+/// nouvelles connexions au son après la prochaine ouverture de session.
+fn upmix_dropins() -> [PathBuf; 2] {
+    let base = home().join(".config/pipewire");
+    [base.join("client.conf.d/hyperouie-sans-upmix.conf"), base.join("pipewire-pulse.conf.d/hyperouie-sans-upmix.conf")]
+}
+
+pub fn set_upmix_dropins(spatial: bool) {
+    for p in upmix_dropins() {
+        if spatial {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(&p, "# Écrit par Hyper Ouie (son 3D) : le stéréo reste stéréo au lieu d'être étalé en 7.1.\nstream.properties = {\n    channelmix.upmix = false\n}\n");
+        } else {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+/// Coupe en direct l'étalement stéréo → 7.1 des flux déjà ouverts.
+/// Renvoie les identifiants traités (pour ne pas les refaire).
+pub fn fix_streams(done: &mut std::collections::HashSet<u64>) {
+    let Some(o) = Command::new("pw-dump").arg("Node").output().ok() else { return };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { return };
+    let ids: Vec<u64> = v.as_array().into_iter().flatten()
+        .filter(|n| n["info"]["props"]["media.class"].as_str() == Some("Stream/Output/Audio"))
+        .filter_map(|n| n["id"].as_u64()).collect();
+    done.retain(|i| ids.contains(i));
+    for id in ids {
+        if done.insert(id) {
+            let _ = Command::new("pw-cli").args(["s", &id.to_string(), "Props", r#"{ params = [ "channelmix.upmix" false ] }"#]).output();
+        }
+    }
 }
 
 /// Règle l'égaliseur en direct, sans relancer la chaîne (et sans coupure).
@@ -393,7 +460,10 @@ mod tests {
         s.spatial = true; s.noise = false;
         let c = build_conf(&s, "casque", Some("micro"), "/x.sofa");
         assert!(c.contains(r#"{ output = "mixL:Out" input = "eqL0:In" }"#));
-        assert!(c.contains(r#"{ output = "sp_SR:Out R" input = "mixR:In 8" }"#));
+        assert!(c.contains(r#"{ output = "sp_SR:Out R" input = "hmixR:In 4" }"#));
+        assert!(c.contains(r#"{ output = "cp_FC:Out" input = "mixL:In 3" }"#));
+        assert!(!c.contains(r#"{ output = "cp_FR:Out" input = "mixL:In 2" }"#));
+        assert!(c.contains(r#"inputs = [ "cp_FL:In" "cp_FR:In" "cp_FC:In" "cp_LFE:In" "sp_RL:In" "sp_RR:In" "sp_SL:In" "sp_SR:In" ]"#));
         assert!(c.contains("audio.channels = 8"));
         assert!(!c.contains("echo-cancel"));
         assert_eq!(c.matches('{').count(), c.matches('}').count());

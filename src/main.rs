@@ -28,7 +28,7 @@ enum Job { Apply(Settings), LiveEq([f32; 10]), Sidetone(bool), InstallRule(Setti
 
 struct Msg { text: String, ok: bool }
 
-struct Shared { dev: Mutex<Devices>, busy: AtomicUsize, msg: Mutex<Option<Msg>>, mic_test: Mutex<Option<Instant>> }
+struct Shared { spatial: std::sync::atomic::AtomicBool, dev: Mutex<Devices>, busy: AtomicUsize, msg: Mutex<Option<Msg>>, mic_test: Mutex<Option<Instant>> }
 
 fn worker(rx: Receiver<Job>, sh: Arc<Shared>, ctx: egui::Context) {
     let mut pending: Option<Job> = None;
@@ -89,24 +89,34 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         style(&cc.egui_ctx);
         let s = audio::load();
-        let sh = Arc::new(Shared { dev: Mutex::new(audio::scan()), busy: AtomicUsize::new(0), msg: Mutex::new(None), mic_test: Mutex::new(None) });
+        let sh = Arc::new(Shared { spatial: std::sync::atomic::AtomicBool::new(s.enabled && s.spatial), dev: Mutex::new(audio::scan()), busy: AtomicUsize::new(0), msg: Mutex::new(None), mic_test: Mutex::new(None) });
         let (tx, rx) = mpsc::channel();
         { let sh = sh.clone(); let ctx = cc.egui_ctx.clone(); std::thread::spawn(move || worker(rx, sh, ctx)); }
         {
             // Surveille le branchement du casque et la sortie choisie.
             let sh = sh.clone(); let ctx = cc.egui_ctx.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(2));
-                if sh.busy.load(Ordering::SeqCst) == 0 { *sh.dev.lock().unwrap() = audio::scan(); ctx.request_repaint(); }
+            let demo = std::env::var_os("APP_DEMO").is_some();
+            std::thread::spawn(move || {
+                let mut done = std::collections::HashSet::new();
+                loop {
+                    if !demo && sh.spatial.load(Ordering::SeqCst) { audio::fix_streams(&mut done); } else { done.clear(); }
+                    std::thread::sleep(Duration::from_secs(2));
+                    if sh.busy.load(Ordering::SeqCst) == 0 { *sh.dev.lock().unwrap() = audio::scan(); ctx.request_repaint(); }
+                }
             });
         }
         let mut s = s;
         let demo = std::env::var_os("APP_DEMO").is_some();
+        if !demo { audio::set_upmix_dropins(s.enabled && s.spatial); }
         if demo {
             // Captures d'écran seulement : l'app paraît active, sans rien toucher au son.
             s = Settings { enabled: true, preset: "Jeux".into(), eq: audio::PRESETS[1].2, spatial: true, noise: true, agc: false, sidetone: true };
         }
         let fine = s.preset == "Perso" || demo;
+        if !demo && s.enabled {
+            let d = sh.dev.lock().unwrap().clone();
+            if audio::conf_outdated(&s, &d) { let _ = tx.send(Job::Apply(s.clone())); }
+        }
         App { s, sh, tx, save_at: None, fine, test: TestHook::default(), update: selfupdate::SelfUpdate::new() }
     }
 
@@ -114,6 +124,7 @@ impl App {
 
     fn apply(&mut self) {
         audio::save(&self.s);
+        self.sh.spatial.store(self.s.enabled && self.s.spatial, Ordering::SeqCst);
         self.send(Job::Apply(self.s.clone()));
     }
 
@@ -324,7 +335,7 @@ impl App {
             }
             if self.s.spatial {
                 ui.add_space(2.0);
-                small(ui, "Dans les options audio du jeu, choisis « 7.1 » ou « Home cinéma » (pas « Casque », sinon le jeu ferait son propre 3D en plus).");
+                small(ui, "Dans les options audio du jeu, choisis « 7.1 » ou « Home cinéma » (pas « Casque », sinon le jeu ferait son propre 3D en plus). Les vidéos et la musique en stéréo restent en stéréo, placées devant toi comme deux enceintes.");
             }
         });
     }

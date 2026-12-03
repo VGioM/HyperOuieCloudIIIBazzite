@@ -1,6 +1,6 @@
 [package]
 name = "hyperouie"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Réglages simples du casque HyperX Cloud III sous Linux (égaliseur, son 3D, micro)"
 license = "MIT"

@@ -100,7 +100,13 @@ impl App {
                 if sh.busy.load(Ordering::SeqCst) == 0 { *sh.dev.lock().unwrap() = audio::scan(); ctx.request_repaint(); }
             });
         }
-        let fine = s.preset == "Perso";
+        let mut s = s;
+        let demo = std::env::var_os("APP_DEMO").is_some();
+        if demo {
+            // Captures d'écran seulement : l'app paraît active, sans rien toucher au son.
+            s = Settings { enabled: true, preset: "Jeux".into(), eq: audio::PRESETS[1].2, spatial: true, noise: true, agc: false, sidetone: true };
+        }
+        let fine = s.preset == "Perso" || demo;
         App { s, sh, tx, save_at: None, fine, test: TestHook::default(), update: selfupdate::SelfUpdate::new() }
     }
 
@@ -128,13 +134,18 @@ impl eframe::App for App {
             if self.s.enabled { let d = self.sh.dev.lock().unwrap().clone(); let s = self.s.clone(); std::thread::spawn(move || { let _ = audio::write_conf(&s, &d); }); }
         }
         if self.save_at.is_some() { ctx.request_repaint_after(Duration::from_millis(200)); }
-        let dev = self.sh.dev.lock().unwrap().clone();
+        let mut dev = self.sh.dev.lock().unwrap().clone();
+        if std::env::var_os("APP_DEMO").is_some() {
+            dev.ouie_sink = true; dev.ouie_source = true; dev.rule_installed = true; dev.default_sink = audio::SINK.into();
+        }
         let busy = self.sh.busy.load(Ordering::SeqCst) > 0;
         let testing = *self.sh.mic_test.lock().unwrap();
         if busy { ctx.request_repaint_after(Duration::from_millis(100)); }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(18))).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if let Some(y) = self.test.scroll { area = area.vertical_scroll_offset(y); }
+            area.show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - 14.0);
                 self.header(ui, &dev, busy);
                 ui.add_space(10.0);
@@ -187,7 +198,7 @@ impl App {
             egui::Frame::new().fill(CARD2).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(if ok { "✓" } else { "⚠" }).color(if ok { ACCENT } else { WARM }).strong());
+                    dot(ui, if ok { ACCENT } else { WARM });
                     ui.add(egui::Label::new(RichText::new(text)).wrap());
                 });
             });
@@ -222,7 +233,7 @@ impl App {
                         if ui.button("Repasser sur Hyper Ouie").clicked() { self.apply(); }
                     });
                 } else {
-                    ui.label(RichText::new("✓ Tout le son passe par Hyper Ouie.").color(ACCENT));
+                    ui.horizontal(|ui| { dot(ui, ACCENT); ui.label(RichText::new("Tout le son passe par Hyper Ouie.").color(ACCENT)); });
                 }
                 if dev.plugged() && !dev.rule_installed {
                     ui.add_space(6.0);
@@ -472,7 +483,7 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, enabled: bool, title: &str, desc
 
 /// Pour les tests seulement : `APP_SCREENSHOT=/chemin.png` enregistre une
 /// capture après `APP_SCREENSHOT_DELAY` s (3 par défaut) puis ferme l'app.
-struct TestHook { path: Option<String>, delay: f32, start: Instant, requested: bool }
+struct TestHook { path: Option<String>, delay: f32, start: Instant, requested: bool, scroll: Option<f32> }
 
 impl Default for TestHook {
     fn default() -> Self {
@@ -480,6 +491,7 @@ impl Default for TestHook {
             path: std::env::var("APP_SCREENSHOT").ok().filter(|s| !s.is_empty()),
             delay: std::env::var("APP_SCREENSHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0),
             start: Instant::now(), requested: false,
+            scroll: std::env::var("APP_SCREENSHOT_SCROLL").ok().and_then(|s| s.parse().ok()),
         }
     }
 }

@@ -13,7 +13,7 @@ impl Error {
     pub fn text(&self) -> String {
         match self {
             Error::NotFound => "Casque introuvable : branche-le.".into(),
-            Error::NoAccess => "Ouïe n'a pas encore l'autorisation d'accéder au casque.".into(),
+            Error::NoAccess => "Hyper Ouie n'a pas encore l'autorisation d'accéder au casque.".into(),
             Error::Other(e) => format!("Le casque a refusé la commande ({e})."),
         }
     }

@@ -10,14 +10,14 @@ use std::process::Command;
 pub const BANDS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 pub const EQ_MAX: f32 = 12.0;
 
-pub const SINK: &str = "ouie_casque";
-pub const SOURCE: &str = "ouie_micro";
-pub const SERVICE: &str = "ouie.service";
+pub const SINK: &str = "hyperouie_casque";
+pub const SOURCE: &str = "hyperouie_micro";
+pub const SERVICE: &str = "hyperouie.service";
 /// Fichier udev installé (avec mot de passe) pour le retour micro et le
 /// démarrage/arrêt automatique au branchement du casque.
-pub const UDEV_RULE: &str = "/etc/udev/rules.d/70-ouie-casque.rules";
+pub const UDEV_RULE: &str = "/etc/udev/rules.d/70-hyperouie-casque.rules";
 /// Alias systemd du casque branché (posé par la règle udev).
-pub const DEVICE_UNIT: &str = "sys-ouie-casque.device";
+pub const DEVICE_UNIT: &str = "sys-hyperouie-casque.device";
 
 /// Produits HyperX Cloud III connus (vendeur 03f0).
 pub const PRODUCTS: [&str; 3] = ["0ace", "089d", "03cc"];
@@ -56,10 +56,10 @@ impl Settings {
 }
 
 fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())) }
-pub fn config_dir() -> PathBuf { home().join(".config/Ouie") }
+pub fn config_dir() -> PathBuf { home().join(".config/HyperOuie") }
 fn settings_path() -> PathBuf { config_dir().join("reglages.json") }
-fn conf_path() -> PathBuf { config_dir().join("ouie-pipewire.conf") }
-fn sofa_path() -> PathBuf { home().join(".local/share/Ouie/kemar.sofa") }
+fn conf_path() -> PathBuf { config_dir().join("hyperouie-pipewire.conf") }
+fn sofa_path() -> PathBuf { home().join(".local/share/HyperOuie/kemar.sofa") }
 fn unit_path() -> PathBuf { home().join(".config/systemd/user").join(SERVICE) }
 
 pub fn load() -> Settings {
@@ -162,8 +162,8 @@ pub fn build_conf(s: &Settings, sink: &str, source: Option<&str>, sofa: &str) ->
         links.push(format!(r#"{{ output = "eq{side}9:Out" input = "pre{side}:In 1" }}"#));
     }
     let (channels, positions) = if s.spatial { (8, "FL FR FC LFE RL RR SL SR") } else { (2, "FL FR") };
-    let desc = if s.spatial { "Casque HyperX 7.1 (Ouïe)" } else { "Casque HyperX (Ouïe)" };
-    let mut conf = format!(r#"# Fichier écrit par Ouïe : ne pas modifier à la main.
+    let desc = if s.spatial { "Casque HyperX 7.1 (Hyper Ouie)" } else { "Casque HyperX (Hyper Ouie)" };
+    let mut conf = format!(r#"# Fichier écrit par Hyper Ouie : ne pas modifier à la main.
 context.properties = {{ log.level = 1 }}
 context.spa-libs = {{
     audio.convert.* = audioconvert/libspa-audioconvert
@@ -196,7 +196,7 @@ context.modules = [
         priority.session = 2000
       }}
       playback.props = {{
-        node.name = "ouie_sortie"
+        node.name = "hyperouie_sortie"
         node.passive = true
         audio.channels = 2
         audio.position = [ FL FR ]
@@ -217,13 +217,13 @@ context.modules = [
         webrtc.high_pass_filter = true
       }}
       capture.props = {{
-        node.name = "ouie_micro_brut"
+        node.name = "hyperouie_micro_brut"
         target.object = "{src}"
         node.passive = true
       }}
       source.props = {{
         node.name = "{SOURCE}"
-        node.description = "Micro HyperX (Ouïe)"
+        node.description = "Micro HyperX (Hyper Ouie)"
         priority.session = 2000
       }}
     }}
@@ -238,9 +238,9 @@ fn build_unit(rule: bool, sidetone_cmd: Option<String>) -> String {
     let bind = if rule { format!("BindsTo={DEVICE_UNIT}\nAfter={DEVICE_UNIT}\n") } else { String::new() };
     let post = sidetone_cmd.map(|c| format!("ExecStartPost=-{c}\n")).unwrap_or_default();
     let wanted = if rule { DEVICE_UNIT } else { "pipewire.service" };
-    format!(r#"# Fichier écrit par Ouïe : ne pas modifier à la main.
+    format!(r#"# Fichier écrit par Hyper Ouie : ne pas modifier à la main.
 [Unit]
-Description=Ouïe : effets du casque HyperX
+Description=Hyper Ouie : effets du casque HyperX
 After=pipewire.service pipewire-pulse.service wireplumber.service
 PartOf=pipewire.service
 {bind}
@@ -307,22 +307,22 @@ pub fn apply(s: &Settings) -> Result<String, String> {
         let d = wait_for(|d| !d.ouie_sink);
         if let Some(k) = &d.sink { let _ = run("pactl", &["set-default-sink", k]); }
         if let Some(m) = &d.source { let _ = run("pactl", &["set-default-source", m]); }
-        return Ok("Effets coupés : le casque fonctionne sans Ouïe.".into());
+        return Ok("Effets coupés : le casque fonctionne sans Hyper Ouie.".into());
     }
     write_conf(s, &d)?;
     write_unit(s, &d)?;
     systemctl(&["restart", SERVICE]).map_err(|e| format!("Le service n'a pas démarré : {e}"))?;
     let d = wait_for(|d| d.ouie_sink && (!s.mic_filter() || d.source.is_none() || d.ouie_source));
-    if !d.ouie_sink { return Err("La sortie Ouïe n'est pas apparue. Débranche et rebranche le casque, puis réessaie.".into()); }
+    if !d.ouie_sink { return Err("La sortie Hyper Ouie n'est pas apparue. Débranche et rebranche le casque, puis réessaie.".into()); }
     let _ = run("pactl", &["set-default-sink", SINK]);
     if s.mic_filter() && d.ouie_source { let _ = run("pactl", &["set-default-source", SOURCE]); }
     else if let Some(m) = &d.source { let _ = run("pactl", &["set-default-source", m]); }
-    Ok("Effets actifs : le son passe par Ouïe.".into())
+    Ok("Effets actifs : le son passe par Hyper Ouie.".into())
 }
 
 /// Règle l'égaliseur en direct, sans relancer la chaîne (et sans coupure).
 pub fn live_eq(eq: &[f32; 10]) -> Result<(), String> {
-    let id = node_id(SINK).ok_or("sortie Ouïe introuvable")?;
+    let id = node_id(SINK).ok_or("sortie Hyper Ouie introuvable")?;
     let pre = preamp(eq);
     let mut p = Vec::new();
     for side in ["L", "R"] {
@@ -344,9 +344,9 @@ fn node_id(name: &str) -> Option<u64> {
 pub fn install_rule() -> Result<(), String> {
     let products = PRODUCTS.join("|");
     let rule = format!(
-        "# Ouïe : accès au casque HyperX Cloud III (retour micro) et effets qui suivent son branchement.\n\
+        "# Hyper Ouie : accès au casque HyperX Cloud III (retour micro) et effets qui suivent son branchement.\n\
 SUBSYSTEM==\"hidraw\", ATTRS{{idVendor}}==\"03f0\", ATTRS{{idProduct}}==\"{products}\", TAG+=\"uaccess\"\n\
-SUBSYSTEM==\"sound\", KERNEL==\"card*\", ATTRS{{idVendor}}==\"03f0\", ATTRS{{idProduct}}==\"{products}\", TAG+=\"systemd\", ENV{{SYSTEMD_ALIAS}}+=\"/sys/ouie/casque\"\n");
+SUBSYSTEM==\"sound\", KERNEL==\"card*\", ATTRS{{idVendor}}==\"03f0\", ATTRS{{idProduct}}==\"{products}\", TAG+=\"systemd\", ENV{{SYSTEMD_ALIAS}}+=\"/sys/hyperouie/casque\"\n");
     let script = r#"set -e
 printf '%s' "$1" > "$2"
 chmod 644 "$2"
@@ -364,7 +364,7 @@ udevadm settle || true"#;
 
 /// Enregistre quelques secondes au micro puis les rejoue dans le casque.
 pub fn mic_test(source: &str, secs: u64) -> Result<(), String> {
-    let path = std::env::temp_dir().join("ouie-test-micro.wav");
+    let path = std::env::temp_dir().join("hyperouie-test-micro.wav");
     let mut child = Command::new("pw-record").args(["--target", source, "--channels", "1", "--rate", "48000"]).arg(&path)
         .spawn().map_err(|e| format!("pw-record : {e}"))?;
     std::thread::sleep(std::time::Duration::from_secs(secs));

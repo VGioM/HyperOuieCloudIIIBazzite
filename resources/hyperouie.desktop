@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Ouïe
+Name=Hyper Ouie Cloud III Bazzite
 Comment=Réglages du casque HyperX Cloud III : égaliseur, son 3D, micro
-Exec=ouie
-Icon=ouie
+Exec=hyperouie
+Icon=hyperouie
 Categories=AudioVideo;Audio;Settings;
-StartupWMClass=ouie
+StartupWMClass=hyperouie
 Terminal=false

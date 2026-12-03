@@ -1,9 +1,10 @@
-//! Ouïe : réglages simples du casque HyperX Cloud III sous Linux, à la place
+//! Hyper Ouie : réglages simples du casque HyperX Cloud III sous Linux, à la place
 //! de NGENUITY (Windows seulement) : égaliseur avec préréglages, son
 //! surround 7.1 virtuel, micro filtré et retour micro.
 
 mod audio;
 mod hid;
+mod selfupdate;
 
 use audio::{Devices, Settings};
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke};
@@ -56,7 +57,7 @@ fn worker(rx: Receiver<Job>, sh: Arc<Shared>, ctx: egui::Context) {
             Job::InstallRule(s) => Some(audio::install_rule().and_then(|_| {
                 if s.sidetone { let _ = hid::set_sidetone(true); }
                 if s.enabled { audio::apply(&s).map(|_| ()) } else { Ok(()) }
-            }).map(|_| "C'est autorisé : Ouïe peut régler le casque, et les effets suivent son branchement.".into())),
+            }).map(|_| "C'est autorisé : Hyper Ouie peut régler le casque, et les effets suivent son branchement.".into())),
             Job::MicTest(src) => {
                 *sh.mic_test.lock().unwrap() = Some(Instant::now());
                 ctx.request_repaint();
@@ -81,6 +82,7 @@ struct App {
     save_at: Option<Instant>,
     fine: bool,
     test: TestHook,
+    update: selfupdate::SelfUpdate,
 }
 
 impl App {
@@ -99,7 +101,7 @@ impl App {
             });
         }
         let fine = s.preset == "Perso";
-        App { s, sh, tx, save_at: None, fine, test: TestHook::default() }
+        App { s, sh, tx, save_at: None, fine, test: TestHook::default(), update: selfupdate::SelfUpdate::new() }
     }
 
     fn send(&self, j: Job) { let _ = self.tx.send(j); }
@@ -116,6 +118,8 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { self.update.relaunch_if_needed(); }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.save_at.is_some_and(|t| t.elapsed() > Duration::from_millis(600)) {
             audio::save(&self.s);
@@ -143,8 +147,22 @@ impl eframe::App for App {
                 self.mic_card(ui, &dev, busy, testing);
                 ui.add_space(12.0);
                 small(ui, "Ce modèle n'a pas de réduction de bruit active (ANC) dans les écouteurs : l'isolation est passive. La mise à jour du firmware du casque se fait seulement avec NGENUITY sous Windows.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    small_inline(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    let label = if self.update.busy() { "Recherche…" } else { "Rechercher les mises à jour" };
+                    if ui.add_enabled(!self.update.busy(), egui::Button::new(RichText::new(label).size(12.5)).small()).clicked() {
+                        self.update.check_now(ui.ctx());
+                    }
+                    let mut auto = self.update.prefs.automatic;
+                    if ui.checkbox(&mut auto, RichText::new("automatiquement").size(12.5).color(MUTED)).changed() {
+                        self.update.prefs.automatic = auto;
+                        self.update.prefs.save();
+                    }
+                });
             });
         });
+        self.update.ui(ctx, ACCENT, ON_ACCENT, CARD2);
         self.test.ui(ctx);
     }
 }
@@ -153,7 +171,7 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, dev: &Devices, busy: bool) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Ouïe").size(26.0).strong());
+                ui.label(RichText::new("Hyper Ouie Cloud III Bazzite").size(24.0).strong());
                 small(ui, "Réglages du casque HyperX Cloud III");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -179,8 +197,8 @@ impl App {
     fn effects_card(&mut self, ui: &mut egui::Ui, dev: &Devices, busy: bool) {
         card(ui, "Effets", |ui| {
             let mut on = self.s.enabled;
-            if switch_row(ui, &mut on, !busy && (dev.plugged() || self.s.enabled), "Activer Ouïe",
-                "Ajoute la sortie « Casque HyperX (Ouïe) » avec tes réglages, et la choisit pour tout le son de l'ordinateur.") {
+            if switch_row(ui, &mut on, !busy && (dev.plugged() || self.s.enabled), "Activer Hyper Ouie",
+                "Ajoute la sortie « Casque HyperX (Hyper Ouie) » avec tes réglages, et la choisit pour tout le son de l'ordinateur.") {
                 self.s.enabled = on;
                 *self.sh.msg.lock().unwrap() = None;
                 self.apply();
@@ -201,14 +219,14 @@ impl App {
                 } else if dev.default_sink != audio::SINK {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Une autre sortie son est choisie en ce moment.").color(WARM));
-                        if ui.button("Repasser sur Ouïe").clicked() { self.apply(); }
+                        if ui.button("Repasser sur Hyper Ouie").clicked() { self.apply(); }
                     });
                 } else {
-                    ui.label(RichText::new("✓ Tout le son passe par Ouïe.").color(ACCENT));
+                    ui.label(RichText::new("✓ Tout le son passe par Hyper Ouie.").color(ACCENT));
                 }
                 if dev.plugged() && !dev.rule_installed {
                     ui.add_space(6.0);
-                    self.rule_box(ui, "Pour que les effets s'arrêtent et repartent tout seuls quand tu débranches et rebranches le casque, autorise Ouïe une fois.");
+                    self.rule_box(ui, "Pour que les effets s'arrêtent et repartent tout seuls quand tu débranches et rebranches le casque, autorise Hyper Ouie une fois.");
                 }
             }
         });
@@ -219,7 +237,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(why).size(13.5)).wrap());
             ui.add_space(4.0);
-            if big_button(ui, true, "Autoriser Ouïe (mot de passe demandé une fois)", true) {
+            if big_button(ui, true, "Autoriser Hyper Ouie (mot de passe demandé une fois)", true) {
                 self.send(Job::InstallRule(self.s.clone()));
             }
         });
@@ -347,7 +365,7 @@ impl App {
             }
             if dev.plugged() && !dev.rule_installed {
                 ui.add_space(6.0);
-                self.rule_box(ui, "Pour régler le retour micro, Ouïe doit pouvoir parler au casque. Il faut l'autoriser une seule fois.");
+                self.rule_box(ui, "Pour régler le retour micro, Hyper Ouie doit pouvoir parler au casque. Il faut l'autoriser une seule fois.");
             }
         });
     }
@@ -396,6 +414,8 @@ fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R)
 }
 
 fn small(ui: &mut egui::Ui, text: impl Into<String>) { ui.add(egui::Label::new(RichText::new(text).size(12.5).color(MUTED)).wrap()); }
+
+fn small_inline(ui: &mut egui::Ui, text: impl Into<String>) { ui.label(RichText::new(text).size(12.5).color(MUTED)); }
 
 fn big_button(ui: &mut egui::Ui, enabled: bool, text: &str, primary: bool) -> bool {
     let rt = RichText::new(text).strong().color(if primary { ON_ACCENT } else { TEXT });
@@ -500,8 +520,8 @@ fn main() -> eframe::Result {
     });
     let tall = std::env::var_os("APP_SCREENSHOT").is_some();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Ouïe").with_app_id("ouie").with_inner_size([600.0, if tall { 1300.0 } else { 860.0 }]).with_min_inner_size([520.0, 560.0]);
+        .with_title("Hyper Ouie Cloud III Bazzite").with_app_id("hyperouie").with_inner_size([600.0, if tall { 1300.0 } else { 860.0 }]).with_min_inner_size([520.0, 560.0]);
     if let Some(i) = icon { viewport = viewport.with_icon(i); }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, vsync: true, ..Default::default() };
-    eframe::run_native("Ouïe", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Hyper Ouie Cloud III Bazzite", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

@@ -235,7 +235,8 @@ impl App {
                     small(ui, "En attente du casque : les effets reprendront quand tu le rebrancheras.");
                 } else if !dev.ouie_sink {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Les effets ne tournent pas.").color(WARM));
+                        let txt = if dev.service_failed { "Les effets ont planté plusieurs fois : le son passe directement par le casque." } else { "Les effets ne tournent pas." };
+                        ui.label(RichText::new(txt).color(WARM));
                         if ui.button("Relancer").clicked() { self.apply(); }
                     });
                 } else if dev.default_sink != audio::SINK {

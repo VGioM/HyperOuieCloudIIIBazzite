@@ -81,6 +81,7 @@ pub struct Devices {
     pub ouie_sink: bool,
     pub ouie_source: bool,
     pub default_sink: String,
+    pub service_failed: bool,
     pub rule_installed: bool,
 }
 
@@ -109,6 +110,7 @@ pub fn scan() -> Devices {
         ouie_source: sources.iter().any(|n| n == SOURCE),
         default_sink: run("pactl", &["get-default-sink"]).unwrap_or_default().trim().to_string(),
         rule_installed: std::path::Path::new(UDEV_RULE).exists(),
+        service_failed: run("systemctl", &["--user", "is-failed", SERVICE]).is_some_and(|s| s.trim() == "failed"),
     }
 }
 
@@ -186,13 +188,15 @@ pub fn build_conf(s: &Settings, sink: &str, source: Option<&str>, sofa: &str) ->
     let (channels, positions) = if s.spatial { (8, "FL FR FC LFE RL RR SL SR") } else { (2, "FL FR") };
     let desc = if s.spatial { "Casque HyperX 7.1 (Hyper Ouie)" } else { "Casque HyperX (Hyper Ouie)" };
     let mut conf = format!(r#"# Fichier écrit par Hyper Ouie : ne pas modifier à la main.
+# Pas de module-rt : en temps réel, le noyau tuait le processus (limite de
+# 200 ms de calcul sans pause) pendant certains jeux ; la chaîne ne prend que
+# 1 à 2 % d'un cœur, la priorité normale suffit.
 context.properties = {{ log.level = 1 }}
 context.spa-libs = {{
     audio.convert.* = audioconvert/libspa-audioconvert
     support.*       = support/libspa-support
 }}
 context.modules = [
-  {{ name = libpipewire-module-rt flags = [ ifexists nofail ] }}
   {{ name = libpipewire-module-protocol-native }}
   {{ name = libpipewire-module-client-node }}
   {{ name = libpipewire-module-adapter }}
@@ -265,6 +269,9 @@ fn build_unit(rule: bool, sidetone_cmd: Option<String>) -> String {
 Description=Hyper Ouie : effets du casque HyperX
 After=pipewire.service pipewire-pulse.service wireplumber.service
 PartOf=pipewire.service
+# Pas de bascule sans fin entre sorties si la chaîne plante en boucle.
+StartLimitIntervalSec=60
+StartLimitBurst=3
 {bind}
 [Service]
 ExecStart=/usr/bin/pipewire -c {conf}
@@ -342,6 +349,7 @@ pub fn apply(s: &Settings) -> Result<String, String> {
     }
     write_conf(s, &d)?;
     write_unit(s, &d)?;
+    let _ = systemctl(&["reset-failed", SERVICE]);
     systemctl(&["restart", SERVICE]).map_err(|e| format!("Le service n'a pas démarré : {e}"))?;
     let d = wait_for(|d| d.ouie_sink && (!s.mic_filter() || d.source.is_none() || d.ouie_source));
     if !d.ouie_sink { return Err("La sortie Hyper Ouie n'est pas apparue. Débranche et rebranche le casque, puis réessaie.".into()); }
@@ -378,6 +386,7 @@ pub fn fix_streams(done: &mut std::collections::HashSet<u64>) {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { return };
     let ids: Vec<u64> = v.as_array().into_iter().flatten()
         .filter(|n| n["info"]["props"]["media.class"].as_str() == Some("Stream/Output/Audio"))
+        .filter(|n| !n["info"]["props"]["node.name"].as_str().unwrap_or("").starts_with("hyperouie"))
         .filter_map(|n| n["id"].as_u64()).collect();
     done.retain(|i| ids.contains(i));
     for id in ids {
